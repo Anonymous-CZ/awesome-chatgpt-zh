@@ -263,6 +263,36 @@ mark { background: #fff2a8; color: inherit; border-radius: 3px; padding: 0 1px; 
 body.searching .hero { display: none; }
 body.searching .layout { padding-top: 28px; }
 
+/* ---------- Xing-Image2.0 生图 ---------- */
+.gen-hero { padding: 48px 4px 28px; }
+.gen-layout { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 20px; align-items: start; padding-bottom: 40px; }
+.gen-form, .gen-output { padding: 20px; border-radius: var(--radius); }
+.field { display: grid; gap: 6px; margin-bottom: 14px; font-size: 14px; color: var(--ink-2); }
+.field textarea, .field select {
+  width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+  background: rgba(255,255,255,.8); color: var(--ink); font: inherit; font-size: 14px; line-height: 1.5;
+}
+.field textarea { resize: vertical; min-height: 120px; }
+.field textarea:focus, .field select:focus { outline: 2px solid var(--blue-300); border-color: var(--blue-500); }
+.field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.check { display: flex; align-items: center; gap: 8px; margin: 2px 0 18px; font-size: 14px; color: var(--ink-2); }
+.check input { accent-color: var(--blue-600); width: 16px; height: 16px; }
+.gen-submit {
+  width: 100%; padding: 11px 16px; border: 0; border-radius: 12px;
+  background: var(--blue-600); color: #fff; font-weight: 600; box-shadow: 0 8px 18px -8px rgba(36,83,224,.8);
+  transition: background .2s, transform .2s;
+}
+.gen-submit:hover:not(:disabled) { background: var(--blue-700); transform: translateY(-1px); }
+.gen-submit:disabled { opacity: .55; cursor: not-allowed; }
+.gen-hint { margin: 12px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.gen-warning { margin-bottom: 16px; padding: 10px 14px; border-radius: 12px; font-size: 13.5px; color: #9a3412; background: #ffedd5; }
+.gen-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.gen-image { display: block; overflow: hidden; border-radius: var(--radius-sm); background: #fff; border: 1px solid var(--glass-edge); transition: transform .2s, box-shadow .2s; }
+.gen-image:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+.gen-image img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--blue-50); }
+.gen-image span { display: block; padding: 8px 10px; font-size: 12.5px; color: var(--blue-600); }
+.gen-detail { margin: 16px 0 0; padding: 12px; max-height: 280px; overflow: auto; border-radius: 12px; background: rgba(15,42,107,.06); font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 1080px) {
   .brand-text { display: none; }

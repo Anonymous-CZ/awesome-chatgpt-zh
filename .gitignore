@@ -3,3 +3,6 @@ temp/
 # 构建产物（由 scripts/build_data.py 生成）
 site/data/
 __pycache__/
+
+# 本地密钥配置，不要提交
+.env

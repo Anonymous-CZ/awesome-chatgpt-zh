@@ -107,6 +107,8 @@ Claude Code 与 Codex 的官方入口与周边工具：CC Switch 配置切换、
 
 GPT Image 2、Nano Banana、Seedream、Midjourney、FLUX.2 等闭源模型，Qwen-Image、Z-Image、HunyuanImage 等开源模型，ComfyUI 等本地工具，以及 Nano Banana / GPT Image 提示词合集。
 
+本项目已集成 [Xing-Image2.0 生图页面](site/xing-image.html)：先执行 `python scripts/build_data.py` 生成站点数据，然后在根目录 `.env` 中填写 `TELEAI_API_KEY` 与 `TELEAI_APP_ID`（可选 `TELEAI_DEVICE_UUID`，该文件已被 Git 忽略），运行 `python scripts/xing_image_server.py`，打开 <http://127.0.0.1:8000/xing-image.html> 即可。启动时会自动读取 `.env`；也可临时用环境变量覆盖。密钥只由本地服务端读取，不会写入浏览器。
+
 ## [Sora 指南](docs/Sora.md)
 ## [LLMs: 大模型](docs/LLMs.md)
 ## [AGI：通用人工智能之路](docs/AGI.md)

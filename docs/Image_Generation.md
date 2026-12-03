@@ -8,6 +8,7 @@
 
 | 名称 | 链接 | 简介 |
 |------|------|------|
+| **Xing-Image2.0** | [接口文档](https://www.teleai.com.cn/doc/P228HLAPPUqAsxDu3qAj/1doREe7cQMNS1dtwBWFP) ・[回告结构](https://www.teleai.com.cn/doc/MMokfh3RhAd7mmZv0KZH/uVdl3xtwTOaEOCAGEgoA) | 中国电信天翼 AI / TeleAI 星辰 MaaS 文生图模型（算法编码 `8005400015`，`task_id=10001`），中文提示词友好，支持 1~4 张、7 种比例、提示词扩写与图中文字；本项目可通过 `site/xing-image.html` 本地调用 |
 | **GPT Image 2** | [文档](https://platform.openai.com/docs/guides/image-generation) | OpenAI 第三代图像模型（2026-04 发布，ChatGPT 中称 Images 2.0，API 模型名 `gpt-image-2`），指令遵循、文字排版与对话式编辑表现领先，多个竞技场榜单居首；前代为 GPT Image 1（2025-04）与 1.5（2025-12） |
 | **Nano Banana 2 / Pro** | [Gemini](https://gemini.google.com) ・[AI Studio](https://aistudio.google.com) | Google 的 Gemini 图像模型家族：Nano Banana（Gemini 2.5 Flash Image）引爆「一句话改图」，Pro 版（Gemini 3 Pro Image）擅长高分辨率与信息图，Nano Banana 2 系列面向速度与成本 |
 | Seedream 5.0 | [即梦](https://jimeng.jianying.com) ・[火山引擎](https://www.volcengine.com/product/ark) | 字节跳动 Seed 团队图像模型，中文理解与海报文字出色，集成于即梦、豆包与火山方舟 API |
