@@ -34,60 +34,31 @@
     <section class="hero gen-hero">
       <p class="eyebrow">TeleAI · 星辰 MaaS · 算法编码 8005400015</p>
       <h1>Xing-Image2.0 <em>文生图</em></h1>
-      <p class="lede">用中文提示词生成图片。API Key 只保存在本地服务端环境变量中，不会下发到浏览器。</p>
+      <p class="lede">每一路并发都有独立的参数和结果。API Key 只保存在本地服务端，不会下发到浏览器。</p>
     </section>
 
-    <div class="gen-layout">
-      <form class="gen-form glass" id="genForm">
-        <div class="content-head"><div><h2>生成参数</h2><p>通过本地代理提交任务，完成后自动拉取结果。</p></div></div>
-
-        <label class="field">
-          <span>提示词</span>
-          <textarea name="prompt" rows="6" required placeholder="例如：一只橘猫趴在窗台上晒太阳，画面温暖治愈">一只橘猫趴在窗台上晒太阳，画面温暖治愈</textarea>
-        </label>
-
-        <div class="field-row">
-          <label class="field"><span>图片数量</span>
-            <select name="batch_size">
-              <option value="1" selected>1 张</option>
-              <option value="2">2 张</option>
-              <option value="3">3 张</option>
-              <option value="4">4 张</option>
-            </select>
-          </label>
-          <label class="field"><span>宽高比</span>
-            <select name="resolution_ratio">
-              <option value="[1,1]" selected>1:1</option>
-              <option value="[9,16]">9:16</option>
-              <option value="[16,9]">16:9</option>
-              <option value="[4,3]">4:3</option>
-              <option value="[3,4]">3:4</option>
-              <option value="[2,3]">2:3</option>
-              <option value="[3,2]">3:2</option>
-            </select>
-          </label>
-          <label class="field"><span>质量</span>
-            <select name="quality">
-              <option value="normal" selected>normal</option>
-              <option value="highres">highres</option>
-              <option value="midres">midres</option>
-              <option value="lowres">lowres（较慢）</option>
-            </select>
-          </label>
+    <section class="gen-control glass">
+      <div class="control-row">
+        <div class="control-title">
+          <h2>并发生成</h2>
+          <p>切换并发数即可增减下方任务卡片，每张卡片独立设置参数并生成。</p>
         </div>
+        <label class="concurrency-pick">
+          <span>并发数</span>
+          <select id="concurrency">
+            <option value="1">1 路</option>
+            <option value="2" selected>2 路</option>
+            <option value="3">3 路</option>
+            <option value="4">4 路</option>
+          </select>
+        </label>
+        <button class="gen-submit" type="button" id="generateAllBtn">并发生成全部</button>
+      </div>
+      <div id="configWarning" class="gen-warning" hidden></div>
+      <p class="gen-hint" id="globalStatus">已就绪，等待提交…</p>
+    </section>
 
-        <label class="check"><input type="checkbox" name="add_logo"> 添加显式 AI 标识</label>
-        <button class="gen-submit" type="submit" id="submitBtn">开始生成</button>
-        <p class="gen-hint">生成过程约需数十秒到数分钟；返回的是 TeleAI 临时签名链接，请及时保存原图。</p>
-      </form>
-
-      <section class="gen-output glass">
-        <div class="content-head"><div><h2>生成结果</h2><p id="status">等待提交…</p></div></div>
-        <div id="configWarning" class="gen-warning" hidden></div>
-        <div id="results" class="gen-results"></div>
-        <pre id="detail" class="gen-detail" hidden></pre>
-      </section>
-    </div>
+    <div id="taskList" class="task-grid"></div>
   </main>
 
   <footer class="footer">
@@ -99,98 +70,233 @@
     (() => {
       "use strict";
       const $ = (sel) => document.querySelector(sel);
-      const form = $("#genForm");
-      const statusEl = $("#status");
-      const submitBtn = $("#submitBtn");
-      const results = $("#results");
-      const detail = $("#detail");
+      const taskList = $("#taskList");
+      const globalStatus = $("#globalStatus");
+      const concurrencySel = $("#concurrency");
+      const generateAllBtn = $("#generateAllBtn");
       const warning = $("#configWarning");
 
-      const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      const DEFAULT_PROMPTS = [
+        "一只橘猫趴在窗台上晒太阳，画面温暖治愈",
+        "赛博朋克风格的上海夜景，霓虹灯，雨后街道",
+        "极简风格的咖啡包装设计，中文标语「晨光」",
+        "水墨画风格的山川云海，留白构图",
+      ];
+      const RATIOS = [[1, 1], [9, 16], [16, 9], [4, 3], [3, 4], [2, 3], [3, 2]];
+      const QUALITIES = ["normal", "highres", "midres", "lowres"];
+      const stateLabel = { idle: "待生成", running: "生成中", success: "成功", failed: "失败", pending: "处理中" };
 
-      function renderImages(images) {
-        results.innerHTML = images.map((url, i) => `
+      const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      const makeTask = (i) => ({
+        prompt: DEFAULT_PROMPTS[i % DEFAULT_PROMPTS.length],
+        batch_size: 1,
+        resolution_ratio: [1, 1],
+        quality: "normal",
+        add_logo: false,
+        status: "idle",
+        images: [],
+        message: "",
+        requestId: "",
+      });
+
+      let tasks = Array.from({ length: 2 }, (_, i) => makeTask(i));
+      let configured = false;
+      const busy = new Set();
+      let activeBatches = 0;
+      let batchTicker = null;
+      let batchStarted = 0;
+
+      function imageCards(images) {
+        return images.map((url, i) => `
           <a class="gen-image" href="${esc(url)}" target="_blank" rel="noopener">
             <img src="${esc(url)}" alt="生成图片 ${i + 1}" loading="lazy">
             <span>查看原图 ${i + 1} ↗</span>
           </a>`).join("");
       }
 
-      async function loadConfig() {
-        try {
-          const resp = await fetch("/api/xing-image/config");
-          const data = await resp.json();
-          if (!data.configured) {
-            warning.hidden = false;
-            warning.textContent = `尚未配置 ${data.missing.join("、")}。请设置环境变量后重启 scripts/xing_image_server.py。`;
-            submitBtn.disabled = true;
-            statusEl.textContent = "服务端未配置 TeleAI 凭据。";
-          } else {
-            statusEl.textContent = "已就绪，等待提交…";
-          }
-        } catch (err) {
-          warning.hidden = false;
-          warning.textContent = "无法通过本地代理读取配置，请确认使用 python scripts/xing_image_server.py 启动服务。";
-          submitBtn.disabled = true;
+      function options(values, current, label) {
+        return values.map((v) => {
+          const value = Array.isArray(v) ? JSON.stringify(v) : String(v);
+          const selected = value === (Array.isArray(current) ? JSON.stringify(current) : String(current)) ? " selected" : "";
+          return `<option value="${esc(value)}"${selected}>${label(v)}</option>`;
+        }).join("");
+      }
+
+      function taskCard(task, i) {
+        const busyHere = busy.has(i);
+        return `<article class="task-card glass" data-index="${i}">
+          <div class="task-head">
+            <strong>任务 #${i + 1}</strong>
+            <em class="gen-state ${esc(task.status)}">${stateLabel[task.status] || "待生成"}</em>
+          </div>
+          <label class="field"><span>提示词</span>
+            <textarea data-field="prompt" rows="4">${esc(task.prompt)}</textarea>
+          </label>
+          <div class="field-row">
+            <label class="field"><span>图片数量</span>
+              <select data-field="batch_size">${options([1, 2, 3, 4], task.batch_size, (v) => v + " 张")}</select>
+            </label>
+            <label class="field"><span>宽高比</span>
+              <select data-field="resolution_ratio">${options(RATIOS, task.resolution_ratio, (v) => v[0] + ":" + v[1])}</select>
+            </label>
+            <label class="field"><span>质量</span>
+              <select data-field="quality">${options(QUALITIES, task.quality, (v) => v)}</select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" data-field="add_logo"${task.add_logo ? " checked" : ""}> 添加显式 AI 标识</label>
+          <button class="task-run" type="button" data-run="${i}"${busyHere || !configured ? " disabled" : ""}>${busyHere ? "生成中…" : "单独生成"}</button>
+          <div class="task-result">
+            <div class="task-result-head">结果${task.requestId ? ` <code>${esc(task.requestId)}</code>` : ""}</div>
+            ${task.images.length ? `<div class="gen-job-images">${imageCards(task.images)}</div>` : `<p class="gen-job-msg">${esc(task.message || "尚未生成")}</p>`}
+          </div>
+        </article>`;
+      }
+
+      function renderTasks() {
+        taskList.innerHTML = tasks.map(taskCard).join("");
+        taskList.querySelectorAll("[data-field]").forEach((el) => {
+          const index = Number(el.closest(".task-card").dataset.index);
+          const field = el.dataset.field;
+          const update = () => {
+            if (field === "batch_size") tasks[index].batch_size = Number(el.value);
+            else if (field === "resolution_ratio") tasks[index].resolution_ratio = JSON.parse(el.value);
+            else if (field === "add_logo") tasks[index].add_logo = el.checked;
+            else tasks[index].prompt = el.value;
+          };
+          el.addEventListener("input", update);
+          el.addEventListener("change", update);
+        });
+        taskList.querySelectorAll("[data-run]").forEach((btn) => {
+          btn.addEventListener("click", () => generateTasks([Number(btn.dataset.run)]));
+        });
+        concurrencySel.disabled = !configured;
+      }
+
+      function startTicker() {
+        if (batchTicker) return;
+        batchStarted = Date.now();
+        batchTicker = setInterval(() => {
+          globalStatus.textContent = `生成中… ${busy.size} 个任务进行中，已等待 ${Math.floor((Date.now() - batchStarted) / 1000)} 秒`;
+        }, 1000);
+      }
+
+      function stopTicker() {
+        if (batchTicker) {
+          clearInterval(batchTicker);
+          batchTicker = null;
         }
       }
 
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        if (submitBtn.disabled) return;
-        const fd = new FormData(form);
-        const payload = {
-          prompt: fd.get("prompt"),
-          batch_size: Number(fd.get("batch_size")),
-          resolution_ratio: JSON.parse(fd.get("resolution_ratio")),
-          quality: fd.get("quality"),
-          add_logo: fd.get("add_logo") === "on",
-          max_wait: 240,
-          poll_interval: 3,
-        };
+      async function generateTasks(indices) {
+        if (!configured) return;
+        const targets = indices.filter((i) => !busy.has(i));
+        if (!targets.length) {
+          globalStatus.textContent = "没有可生成的任务（都已在生成中）。";
+          return;
+        }
+        const invalid = targets.find((i) => !tasks[i].prompt.trim());
+        if (invalid !== undefined) {
+          globalStatus.textContent = `任务 #${invalid + 1} 的提示词为空。`;
+          return;
+        }
 
-        results.innerHTML = "";
-        detail.hidden = true;
-        detail.textContent = "";
-        submitBtn.disabled = true;
-        const started = Date.now();
-        statusEl.textContent = "正在提交任务…";
-        const ticker = setInterval(() => {
-          statusEl.textContent = `生成中… 已等待 ${Math.floor((Date.now() - started) / 1000)} 秒`;
-        }, 1000);
+        activeBatches += 1;
+        targets.forEach((i) => {
+          busy.add(i);
+          tasks[i].status = "running";
+          tasks[i].images = [];
+          tasks[i].message = "";
+          tasks[i].requestId = "";
+        });
+        renderTasks();
+        startTicker();
 
         try {
-          const resp = await fetch("/api/xing-image/generate-and-wait", {
+          const resp = await fetch("/api/xing-image/generate-batch-and-wait", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
+            body: JSON.stringify({
+              tasks: targets.map((i) => ({
+                prompt: tasks[i].prompt.trim(),
+                batch_size: tasks[i].batch_size,
+                resolution_ratio: tasks[i].resolution_ratio,
+                quality: tasks[i].quality,
+                add_logo: tasks[i].add_logo,
+              })),
+              concurrency: targets.length,
+              max_wait: 240,
+              poll_interval: 3,
+            }),
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
-          if (data.state === "success") {
-            statusEl.textContent = `生成完成，共 ${data.result.images.length} 张。`;
-            renderImages(data.result.images);
-          } else if (data.state === "pending") {
-            statusEl.textContent = `任务仍在处理中，可用 requestId ${esc(data.job.requestId)} 稍后查询。`;
-            detail.hidden = false;
-            detail.textContent = JSON.stringify(data, null, 2);
-          } else {
-            statusEl.textContent = `生成失败：${data.result?.message || "未知原因"}`;
-            detail.hidden = false;
-            detail.textContent = JSON.stringify(data, null, 2);
-          }
+          (data.jobs || []).forEach((job, j) => {
+            const i = targets[j];
+            if (i === undefined) return;
+            tasks[i].status = job.state || "failed";
+            tasks[i].images = job.images || [];
+            tasks[i].message = job.message || "";
+            tasks[i].requestId = job.requestId || "";
+          });
+          const s = data.summary || {};
+          globalStatus.textContent = `批次完成：成功 ${s.success || 0} / 失败 ${s.failed || 0} / 处理中 ${s.pending || 0}，并发 ${s.concurrency || targets.length}。`;
         } catch (err) {
-          statusEl.textContent = `请求失败：${err.message}`;
-          detail.hidden = false;
-          detail.textContent = String(err);
+          targets.forEach((i) => {
+            tasks[i].status = "failed";
+            tasks[i].message = err.message;
+          });
+          globalStatus.textContent = `批次失败：${err.message}`;
         } finally {
-          clearInterval(ticker);
-          submitBtn.disabled = false;
-          if (!warning.hidden) submitBtn.disabled = true;
+          activeBatches -= 1;
+          targets.forEach((i) => busy.delete(i));
+          renderTasks();
+          if (activeBatches === 0) {
+            stopTicker();
+            if (globalStatus.textContent.startsWith("生成中")) {
+              globalStatus.textContent = "全部生成结束，可继续提交。";
+            }
+          }
+          generateAllBtn.disabled = !configured;
         }
+      }
+
+      generateAllBtn.addEventListener("click", () => generateTasks(tasks.map((_, i) => i)));
+      concurrencySel.addEventListener("change", (e) => {
+        const n = Number(e.target.value);
+        const maxBusy = busy.size ? Math.max(...busy) : -1;
+        if (n <= maxBusy) {
+          e.target.value = String(tasks.length);
+          globalStatus.textContent = `任务 #${maxBusy + 1} 正在生成，不能减少到 ${n} 路。`;
+          return;
+        }
+        while (tasks.length < n) tasks.push(makeTask(tasks.length));
+        tasks = tasks.slice(0, n);
+        renderTasks();
+        globalStatus.textContent = `${n} 套独立参数已就绪。`;
       });
 
+      async function loadConfig() {
+        try {
+          const resp = await fetch("/api/xing-image/config");
+          const data = await resp.json();
+          configured = !!data.configured;
+          if (!configured) {
+            warning.hidden = false;
+            warning.textContent = `尚未配置 ${data.missing.join("、")}。请填写 .env 后重启 scripts/xing_image_server.py。`;
+            globalStatus.textContent = "服务端未配置 TeleAI 凭据。";
+          } else {
+            globalStatus.textContent = "已就绪，等待提交…";
+          }
+        } catch (err) {
+          warning.hidden = false;
+          warning.textContent = "无法通过本地代理读取配置，请确认使用 python scripts/xing_image_server.py 启动服务。";
+          configured = false;
+        }
+        renderTasks();
+      }
+
+      renderTasks();
       loadConfig();
     })();
   </script>

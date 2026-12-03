@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,8 @@ RESULT_URL = "https://api-maas.teleai.com.cn/aipaas/lm/v1/asyncResult/query"
 FILE_BASE = "https://api-maas.teleai.com.cn/aipaas-file/lm"
 TELEAI_HOST = "api-maas.teleai.com.cn"
 TASK_ID = 10001
+MAX_CONCURRENCY = 4
+MAX_PROMPTS = 20
 
 RATIOS = {(1, 1), (9, 16), (16, 9), (4, 3), (3, 4), (2, 3), (3, 2)}
 QUALITIES = {"highres", "midres", "lowres", "normal"}
@@ -161,21 +164,21 @@ def image_url(path: str) -> str:
     return f"{FILE_BASE}/{path.lstrip('/')}"
 
 
-def validate_payload(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise ValueError("请求体必须是 JSON 对象")
+def validate_task(raw: Any, defaults: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError("每个任务必须是 JSON 对象")
 
-    prompt = payload.get("prompt")
+    prompt = raw.get("prompt", defaults.get("prompt"))
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt 不能为空")
     if len(prompt) > 2000:
         raise ValueError("prompt 不能超过 2000 个字符")
 
-    batch_size = payload.get("batch_size", 1)
+    batch_size = raw.get("batch_size", defaults.get("batch_size", 1))
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or not 1 <= batch_size <= 4:
         raise ValueError("batch_size 必须是 1~4 的整数")
 
-    ratio = payload.get("resolution_ratio", [1, 1])
+    ratio = raw.get("resolution_ratio", defaults.get("resolution_ratio", [1, 1]))
     if (
         not isinstance(ratio, list)
         or len(ratio) != 2
@@ -184,13 +187,57 @@ def validate_payload(payload: Any) -> dict[str, Any]:
     ):
         raise ValueError("resolution_ratio 必须是 [1,1]/[9,16]/[16,9]/[4,3]/[3,4]/[2,3]/[3,2] 之一")
 
-    quality = payload.get("quality", "normal")
+    quality = raw.get("quality", defaults.get("quality", "normal"))
     if quality not in QUALITIES:
         raise ValueError("quality 必须是 highres/midres/lowres/normal 之一")
 
-    add_logo = payload.get("add_logo", False)
+    add_logo = raw.get("add_logo", defaults.get("add_logo", False))
     if not isinstance(add_logo, bool):
         raise ValueError("add_logo 必须是布尔值")
+
+    return {
+        "prompt": prompt.strip(),
+        "batch_size": batch_size,
+        "resolution_ratio": ratio,
+        "quality": quality,
+        "add_logo": add_logo,
+    }
+
+
+def validate_payload(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+
+    defaults = {
+        "prompt": payload.get("prompt"),
+        "batch_size": payload.get("batch_size", 1),
+        "resolution_ratio": payload.get("resolution_ratio", [1, 1]),
+        "quality": payload.get("quality", "normal"),
+        "add_logo": payload.get("add_logo", False),
+    }
+
+    raw_tasks = payload.get("tasks")
+    if isinstance(raw_tasks, list) and raw_tasks:
+        if len(raw_tasks) > MAX_PROMPTS:
+            raise ValueError(f"一次最多提交 {MAX_PROMPTS} 个任务")
+        tasks = [validate_task(t, defaults) for t in raw_tasks]
+    else:
+        raw_prompts = payload.get("prompts")
+        if raw_prompts is None:
+            raw_prompts = [payload.get("prompt")]
+        if not isinstance(raw_prompts, list) or not raw_prompts:
+            raise ValueError("prompt、prompts 或 tasks 不能为空")
+        if len(raw_prompts) > MAX_PROMPTS:
+            raise ValueError(f"一次最多提交 {MAX_PROMPTS} 个任务")
+        tasks = [validate_task({"prompt": p}, defaults) for p in raw_prompts]
+
+    concurrency = payload.get("concurrency", 1)
+    if (
+        isinstance(concurrency, bool)
+        or not isinstance(concurrency, int)
+        or not 1 <= concurrency <= MAX_CONCURRENCY
+    ):
+        raise ValueError(f"concurrency 必须是 1~{MAX_CONCURRENCY} 的整数")
 
     max_wait = payload.get("max_wait", 180)
     if isinstance(max_wait, bool) or not isinstance(max_wait, int) or not 5 <= max_wait <= 600:
@@ -204,12 +251,12 @@ def validate_payload(payload: Any) -> dict[str, Any]:
     ):
         raise ValueError("poll_interval 必须是 1~10 的秒数")
 
+    first = tasks[0]
     return {
-        "prompt": prompt.strip(),
-        "batch_size": batch_size,
-        "resolution_ratio": ratio,
-        "quality": quality,
-        "add_logo": add_logo,
+        **first,
+        "tasks": tasks,
+        "prompts": [t["prompt"] for t in tasks],
+        "concurrency": concurrency,
         "max_wait": max_wait,
         "poll_interval": float(poll_interval),
     }
@@ -318,6 +365,45 @@ def query_result(request_id: str, result_url: str, headers: dict[str, str]) -> d
     }
 
 
+def submit_with_retry(opts: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    delay = 3
+    for attempt in range(4):
+        try:
+            return submit_job(opts, headers)
+        except TeleAIError as exc:
+            text = str(exc)
+            retriable = (
+                "10401" in text
+                or "任务繁忙" in text
+                or "HTTP 429" in text
+                or "TOO_MANY_REQUESTS" in text
+            )
+            if not retriable or attempt == 3:
+                raise
+            time.sleep(delay)
+            delay *= 2
+    raise TeleAIError("提交失败")
+
+
+def wait_for_job(
+    job: dict[str, Any], headers: dict[str, str], max_wait: int, poll_interval: float
+) -> dict[str, Any]:
+    deadline = time.time() + max_wait
+    last: dict[str, Any] | None = None
+    while time.time() < deadline:
+        last = query_result(job["requestId"], job["resultUrl"], headers)
+        if last["state"] != "pending":
+            return last
+        time.sleep(poll_interval)
+    return last or {"state": "pending", "message": "尚未开始轮询"}
+
+
+def run_one(opts: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    job = submit_with_retry(opts, headers)
+    result = wait_for_job(job, headers, opts["max_wait"], opts["poll_interval"])
+    return {"prompt": opts["prompt"], "job": job, **result}
+
+
 class Handler(SimpleHTTPRequestHandler):
     server_version = "AwesomeChatGPTZH/1.0"
 
@@ -388,7 +474,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         split = urllib.parse.urlsplit(self.path)
-        if split.path not in ("/api/xing-image/generate", "/api/xing-image/generate-and-wait"):
+        allowed = (
+            "/api/xing-image/generate",
+            "/api/xing-image/generate-and-wait",
+            "/api/xing-image/generate-batch-and-wait",
+        )
+        if split.path not in allowed:
             return super().do_POST()
         if not self._origin_ok():
             return self._json(403, {"error": "Origin 不允许"})
@@ -400,20 +491,49 @@ class Handler(SimpleHTTPRequestHandler):
 
         try:
             headers = auth_headers()
-            job = submit_job(opts, headers)
             if split.path == "/api/xing-image/generate":
+                job = submit_with_retry(opts, headers)
                 return self._json(202, {"state": "submitted", **job})
 
-            deadline = time.time() + opts["max_wait"]
-            last: dict[str, Any] | None = None
-            while time.time() < deadline:
-                last = query_result(job["requestId"], job["resultUrl"], headers)
-                if last["state"] != "pending":
-                    break
-                time.sleep(opts["poll_interval"])
-            if last is None:
-                last = {"state": "pending", "message": "尚未开始轮询"}
-            return self._json(200, {"state": last["state"], "job": job, "result": last})
+            if split.path == "/api/xing-image/generate-batch-and-wait":
+                collected: list[tuple[int, dict[str, Any]]] = []
+                with ThreadPoolExecutor(max_workers=opts["concurrency"]) as pool:
+                    futures = {
+                        pool.submit(
+                            run_one,
+                            {
+                                **task,
+                                "max_wait": opts["max_wait"],
+                                "poll_interval": opts["poll_interval"],
+                            },
+                            headers,
+                        ): index
+                        for index, task in enumerate(opts["tasks"])
+                    }
+                    for future in as_completed(futures):
+                        index = futures[future]
+                        try:
+                            collected.append((index, future.result()))
+                        except TeleAIError as exc:
+                            collected.append((index, {
+                                "prompt": opts["tasks"][index]["prompt"],
+                                "state": "failed",
+                                "message": str(exc),
+                                "images": [],
+                            }))
+                jobs = [item for _, item in sorted(collected)]
+                summary = {
+                    "total": len(jobs),
+                    "success": sum(1 for j in jobs if j.get("state") == "success"),
+                    "failed": sum(1 for j in jobs if j.get("state") == "failed"),
+                    "pending": sum(1 for j in jobs if j.get("state") == "pending"),
+                    "concurrency": opts["concurrency"],
+                }
+                return self._json(200, {"state": "completed", "summary": summary, "jobs": jobs})
+
+            job = submit_with_retry(opts, headers)
+            result = wait_for_job(job, headers, opts["max_wait"], opts["poll_interval"])
+            return self._json(200, {"state": result["state"], "job": job, "result": result})
         except ConfigError as exc:
             return self._json(503, {"error": str(exc)})
         except TeleAIError as exc:
